@@ -3,72 +3,107 @@ name: PR Comment
 on:
   workflow_run:
     workflows: [Test]
-    types:
-      - completed
+    types: [completed]
 
 permissions:
-  actions: read
-  issues: write
-  checks: read
-  statuses: read
-  pull-requests: write
+  contents: read
 
 jobs:
-  comment:
-    name: Comment Bot
+  report:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/test.yml' &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
-    # workflow run triggeres on all types of "completed" including "cancelled" and similar
-    # we want this action to only run on a success & failure though
-    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' }}
+    permissions:
+      actions: read
+    outputs:
+      counts: ${{ steps.read.outputs.counts }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: pr_number
-          path: pr/
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-
-      - name: Read pr number
-        id: get_pr_number
-        run: echo "pr_number=$(cat pr/pr_number.txt)" >> $GITHUB_OUTPUT
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ github.event.workflow_run.head_sha }}
-          path: tmp/
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-
-      - name: Find Comment
-        uses: peter-evans/find-comment@782f37b1a8a2b3e2eb9e86a994f0871e9dc146e3
-        id: fc
-        if: ${{ steps.get_pr_number.outputs.pr_number != null }}
-        with:
-          issue-number: ${{ steps.get_pr_number.outputs.pr_number }}
-          comment-author: "github-actions[bot]"
-          body-includes: Foundry report
-
-      - name: Create or update pr comment
-        uses: peter-evans/create-or-update-comment@48bb05bd5554c378187694936d277d48652922e7
-        if: ${{ steps.get_pr_number.outputs.pr_number != null }}
-        with:
-          comment-id: ${{ steps.fc.outputs.comment-id }}
-          issue-number: ${{ steps.get_pr_number.outputs.pr_number }}
-          body-file: tmp/template.md
-          edit-mode: replace
-
-      - id: get-comment-body
-        if: ${{ steps.get_pr_number.outputs.pr_number == null }}
+      - name: Read optional test counts
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          body="$(cat tmp/template.md)"
-          delimiter="$(openssl rand -hex 8)"
-          echo "body<<$delimiter" >> $GITHUB_OUTPUT
-          echo "$body" >> $GITHUB_OUTPUT
-          echo "$delimiter" >> $GITHUB_OUTPUT
+          archive_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            -f name="foundry-counts-$ATTEMPT" --jq '
+              select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id')
+          if [[ -z "$archive_id" ]]; then exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive_id/zip" > "$RUNNER_TEMP/counts.zip"
 
-      - name: Create or update commit comment
-        uses: peter-evans/commit-comment@ae7c3825ead23dab7a1ad8cd4df9617ab4bf0b37
-        if: ${{ steps.get_pr_number.outputs.pr_number == null }}
+          # Read one small member in memory. Never extract fork-controlled paths onto the runner.
+          python3 -I - "$RUNNER_TEMP/counts.zip" >> "$GITHUB_OUTPUT" <<'PY'
+          import re
+          import sys
+          import zipfile
+          import zlib
+
+          try:
+              with zipfile.ZipFile(sys.argv[1]) as archive:
+                  entries = archive.infolist()
+                  if len(entries) != 1:
+                      sys.exit(0)
+                  entry = entries[0]
+                  if (entry.filename != "counts.txt" or entry.file_size > 24 or entry.flag_bits & 1
+                          or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                      sys.exit(0)
+                  match = re.fullmatch(rb"([0-9]{1,7}) ([0-9]{1,7}) ([0-9]{1,7})\n", archive.read(entry))
+          except (zipfile.BadZipFile, EOFError, OSError, ValueError, RuntimeError, zlib.error):
+              sys.exit(0)
+          if match:
+              print("counts=" + " ".join(str(int(count)) for count in match.groups()))
+          PY
+
+  comment:
+    needs: report
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: pr-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Publish the result on the matching open PR
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          COUNTS: ${{ needs.report.outputs.counts }}
         with:
-          sha: ${{ github.event.workflow_run.head_sha }}
-          body: ${{ steps.get-comment-body.outputs.body }}
+          script: |
+            const run = context.payload.workflow_run;
+            const head = run.head_repository;
+            if (!head || !run.head_branch) return;
+
+            // Fork runs can have an empty pull_requests array. Resolve the exact head via GitHub.
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo, state: 'all', head: head.owner.login + ':' + run.head_branch, per_page: 100
+            });
+            const associated = run.pull_requests || [];
+            const matches = pulls.filter(pr =>
+              pr.base.repo.id === context.payload.repository.id &&
+              pr.head.repo?.id === head.id && pr.head.ref === run.head_branch && pr.head.sha === run.head_sha &&
+              pr.created_at <= run.created_at && (!pr.closed_at || pr.closed_at >= run.created_at) &&
+              (!associated.length || associated.some(p => p.number === pr.number))
+            );
+            if (matches.length !== 1 || matches[0].state !== 'open') {
+              core.info('No unique open PR matches this run.');
+              return;
+            }
+
+            const target = { ...context.repo, issue_number: matches[0].number };
+            const marker = '<!-- lumina-foundry-report -->';
+            const url = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
+              '/actions/runs/' + run.id + '/attempts/' + run.run_attempt;
+            const lines = [marker, '**Foundry report**', '', '[Test workflow and logs](' + url + ') — **' + run.conclusion + '**'];
+            const counts = /^([0-9]{1,7}) ([0-9]{1,7}) ([0-9]{1,7})$/.exec(process.env.COUNTS);
+            if (counts) lines.push('', 'PR-reported tests: ' + counts[1] + ' passed, ' + counts[2] + ' failed, ' + counts[3] + ' skipped.');
+            const body = lines.join('\n');
+            const comments = await github.paginate(github.rest.issues.listComments, { ...target, per_page: 100 });
+            const previous = comments.find(c => c.user?.login === 'github-actions[bot]' &&
+              (c.body?.startsWith(marker) || c.body?.startsWith('Foundry report\n\n')));
+            if (previous) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...target, body });
+            }
