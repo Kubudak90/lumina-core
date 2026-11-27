@@ -26,13 +26,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        # The counts are optional: if they cannot be read, warn and publish the conclusion alone.
         run: |
-          archive_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+          if ! archive_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
             -f name="foundry-counts-$ATTEMPT" --jq '
-              select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id')
+              select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id'); then
+            echo "::warning::Could not list the Test run's artifacts; the PR comment will have no test counts."
+            exit 0
+          fi
           if [[ -z "$archive_id" ]]; then exit 0; fi
           # Bound the actual download as well as the metadata. Never extract archive paths.
-          python3 -I - "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive_id/zip" >> "$GITHUB_OUTPUT" <<'PY'
+          if ! python3 -I - "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive_id/zip" >> "$GITHUB_OUTPUT" <<'PY'
           import io
           import re
           import subprocess
@@ -62,9 +66,15 @@ jobs:
           if match:
               print("counts=" + " ".join(str(int(count)) for count in match.groups()))
           PY
+          then
+            echo "::warning::Could not download the Foundry counts artifact (expired?); the PR comment will have no test counts."
+          fi
 
   comment:
     needs: report
+    # Publish the conclusion even if reading the optional counts failed. A skipped report means the
+    # run is not one to report on, so the comment is skipped as well.
+    if: ${{ !cancelled() && (needs.report.result == 'success' || needs.report.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -99,10 +109,17 @@ jobs:
             }
 
             const target = { ...context.repo, issue_number: matches[0].number };
-            const marker = '<!-- lumina-foundry-report -->';
+            // Runs are ordered by run number, then attempt (both set by GitHub; a re-run keeps its
+            // number). The comment records them, so a late report never replaces a newer one.
+            const number = run.run_number;
+            const attempt = run.run_attempt;
+            if (!Number.isSafeInteger(number) || !Number.isSafeInteger(attempt)) return;
+            const marker = '<!-- lumina-foundry-report';
+            const stamp = marker + ' run-number=' + number + ' run-attempt=' + attempt + ' -->';
             const url = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
-              '/actions/runs/' + run.id + '/attempts/' + run.run_attempt;
-            const lines = [marker, '**Foundry report**', '', '[Test workflow and logs](' + url + ') — **' + run.conclusion + '**'];
+              '/actions/runs/' + run.id + '/attempts/' + attempt;
+            const lines = [stamp, '**Foundry report**', '',
+              '[Test run #' + number + ', attempt ' + attempt + '](' + url + ') — **' + run.conclusion + '**'];
             const counts = /^([0-9]{1,7}) ([0-9]{1,7}) ([0-9]{1,7})$/.exec(process.env.COUNTS);
             if (counts) lines.push('', 'PR-reported tests: ' + counts[1] + ' passed, ' + counts[2] + ' failed, ' + counts[3] + ' skipped.');
             const body = lines.join('\n');
@@ -110,6 +127,11 @@ jobs:
             const previous = comments.find(c => c.user?.login === 'github-actions[bot]' &&
               (c.body?.startsWith(marker) || c.body?.startsWith('Foundry report\n\n')));
             if (previous) {
+              const shown = /^<!-- lumina-foundry-report run-number=([0-9]{1,15}) run-attempt=([0-9]{1,15}) -->\n/.exec(previous.body);
+              if (shown && (Number(shown[1]) > number || (Number(shown[1]) === number && Number(shown[2]) > attempt))) {
+                core.info('The PR already shows run #' + shown[1] + ' attempt ' + shown[2] + ', newer than this one.');
+                return;
+              }
               await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
             } else {
               await github.rest.issues.createComment({ ...target, body });
