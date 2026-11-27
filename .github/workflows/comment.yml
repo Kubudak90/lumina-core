@@ -31,17 +31,24 @@ jobs:
             -f name="foundry-counts-$ATTEMPT" --jq '
               select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id')
           if [[ -z "$archive_id" ]]; then exit 0; fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive_id/zip" > "$RUNNER_TEMP/counts.zip"
-
-          # Read one small member in memory. Never extract fork-controlled paths onto the runner.
-          python3 -I - "$RUNNER_TEMP/counts.zip" >> "$GITHUB_OUTPUT" <<'PY'
+          # Bound the actual download as well as the metadata. Never extract archive paths.
+          python3 -I - "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive_id/zip" >> "$GITHUB_OUTPUT" <<'PY'
+          import io
           import re
+          import subprocess
           import sys
           import zipfile
           import zlib
 
+          with subprocess.Popen(["gh", "api", sys.argv[1]], stdout=subprocess.PIPE) as download:
+              data = download.stdout.read(4097)
+              if len(data) > 4096:
+                  download.kill()
+                  sys.exit(0)
+              if download.wait() != 0:
+                  sys.exit("Could not download the Foundry report")
           try:
-              with zipfile.ZipFile(sys.argv[1]) as archive:
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
                   entries = archive.infolist()
                   if len(entries) != 1:
                       sys.exit(0)
