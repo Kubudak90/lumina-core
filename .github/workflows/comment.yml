@@ -27,8 +27,9 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         # The counts are optional: if they cannot be read, warn and publish the conclusion alone.
+        # Each API call is time-bounded, so a degraded API cannot hold the comment back for long.
         run: |
-          if ! archive_id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+          if ! archive_id=$(timeout 60 gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
             -f name="foundry-counts-$ATTEMPT" --jq '
               select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id'); then
             echo "::warning::Could not list the Test run's artifacts; the PR comment will have no test counts."
@@ -44,7 +45,7 @@ jobs:
           import zipfile
           import zlib
 
-          with subprocess.Popen(["gh", "api", sys.argv[1]], stdout=subprocess.PIPE) as download:
+          with subprocess.Popen(["timeout", "60", "gh", "api", sys.argv[1]], stdout=subprocess.PIPE) as download:
               data = download.stdout.read(4097)
               if len(data) > 4096:
                   download.kill()
@@ -127,9 +128,13 @@ jobs:
             const previous = comments.find(c => c.user?.login === 'github-actions[bot]' &&
               (c.body?.startsWith(marker) || c.body?.startsWith('Foundry report\n\n')));
             if (previous) {
-              const shown = /^<!-- lumina-foundry-report run-number=([0-9]{1,15}) run-attempt=([0-9]{1,15}) -->\n/.exec(previous.body);
+              const shown = /^<!-- lumina-foundry-report run-number=([0-9]{1,15}) run-attempt=([0-9]{1,15}) -->\r?\n/.exec(previous.body);
               if (shown && (Number(shown[1]) > number || (Number(shown[1]) === number && Number(shown[2]) > attempt))) {
                 core.info('The PR already shows run #' + shown[1] + ' attempt ' + shown[2] + ', newer than this one.');
+                return;
+              }
+              if (shown && Number(shown[1]) === number && Number(shown[2]) === attempt && !counts) {
+                core.info('The PR already shows this run and attempt; keeping it, since these counts could not be read.');
                 return;
               }
               await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
