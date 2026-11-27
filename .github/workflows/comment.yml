@@ -29,7 +29,7 @@ jobs:
         # The counts are optional: if they cannot be read, warn and publish the conclusion alone.
         # Each API call is time-bounded, so a degraded API cannot hold the comment back for long.
         run: |
-          if ! archive_id=$(timeout 60 gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+          if ! archive_id=$(timeout -k 5 60 gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
             -f name="foundry-counts-$ATTEMPT" --jq '
               select(.total_count == 1) | .artifacts[0] | select(.expired == false and .size_in_bytes <= 4096) | .id'); then
             echo "::warning::Could not list the Test run's artifacts; the PR comment will have no test counts."
@@ -45,11 +45,12 @@ jobs:
           import zipfile
           import zlib
 
-          with subprocess.Popen(["timeout", "60", "gh", "api", sys.argv[1]], stdout=subprocess.PIPE) as download:
+          with subprocess.Popen(["timeout", "-k", "5", "60", "gh", "api", sys.argv[1]], stdout=subprocess.PIPE) as download:
               data = download.stdout.read(4097)
               if len(data) > 4096:
-                  download.kill()
-                  sys.exit(0)
+                  # The listing said at most 4096 bytes: this is not the artifact (an error page?).
+                  download.terminate()  # timeout passes SIGTERM on to gh (SIGKILL would orphan it)
+                  sys.exit("The Foundry report download is larger than its listed size")
               if download.wait() != 0:
                   sys.exit("Could not download the Foundry report")
           try:
@@ -68,7 +69,7 @@ jobs:
               print("counts=" + " ".join(str(int(count)) for count in match.groups()))
           PY
           then
-            echo "::warning::Could not download the Foundry counts artifact (expired?); the PR comment will have no test counts."
+            echo "::warning::Could not download the Foundry counts artifact (expired or unavailable?); the PR comment will have no test counts."
           fi
 
   comment:
