@@ -945,6 +945,29 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
     if (requireEmptyQueue) require(executor.queuedCount() == 0, 'Executor has queued actions');
   }
 
+  /// @dev `owners` (the Safe's) against `expected` (the manifest's `safe.owners`): the same set, in
+  /// any order. Both directions are checked, so a manifest that repeats an owner cannot hide a
+  /// Safe owner it does not list.
+  function _requireSafeOwners(address[] memory owners, address[] memory expected) internal pure {
+    require(
+      owners.length == SAFE_OWNERS && expected.length == SAFE_OWNERS,
+      'Safe: owner count is not 3'
+    );
+    for (uint256 i = 0; i < expected.length; i++) {
+      bool found;
+      for (uint256 j = 0; j < owners.length; j++) found = found || owners[j] == expected[i];
+      require(found, string.concat('Safe lacks owner ', vm.toString(expected[i])));
+    }
+    for (uint256 i = 0; i < owners.length; i++) {
+      bool listed;
+      for (uint256 j = 0; j < expected.length; j++) listed = listed || expected[j] == owners[i];
+      require(
+        listed,
+        string.concat('Safe has an owner outside safe.owners: ', vm.toString(owners[i]))
+      );
+    }
+  }
+
   /**
    * @dev The Safe behind every role, before anything is handed over (r1#3), pinned to spec 3.4
    * rather than to the manifest's own lists: exactly SAFE_OWNERS owners (each a manifest owner) and
@@ -959,17 +982,10 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
       safe.codehash == SAFE_PROXY_RUNTIME_HASH,
       'Safe: runtime is not the GnosisSafeProxy v1.3.0 proxy'
     );
-    address[] memory owners = ISafeView(safe).getOwners();
-    address[] memory expected = vm.parseJsonAddressArray(_json, '.safe.owners');
-    require(
-      owners.length == SAFE_OWNERS && expected.length == SAFE_OWNERS,
-      'Safe: owner count is not 3'
+    _requireSafeOwners(
+      ISafeView(safe).getOwners(),
+      vm.parseJsonAddressArray(_json, '.safe.owners')
     );
-    for (uint256 i = 0; i < expected.length; i++) {
-      bool found;
-      for (uint256 j = 0; j < owners.length; j++) found = found || owners[j] == expected[i];
-      require(found, string.concat('Safe lacks owner ', vm.toString(expected[i])));
-    }
     require(ISafeView(safe).getThreshold() == SAFE_THRESHOLD, 'Safe: threshold is not 2');
     address singleton = address(uint160(uint256(vm.load(safe, bytes32(0)))));
     require(
