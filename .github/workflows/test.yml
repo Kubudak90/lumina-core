@@ -8,7 +8,11 @@ on:
   pull_request:
   push:
     branches:
+      - master
       - main
+
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -38,54 +42,33 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@8f1998e9878d786675189ef566a2e4bf24869773
         with:
-          version: nightly
+          version: v1.3.5
 
       - name: Install node dependencies
         run: bun install
 
       - name: Run Forge build
         run: |
-          forge --version | sed -r 's/\x1B\[([0-9]{1,3}(;[0-9]{1,2})?)?[mGK]//g' | tee /tmp/foundry_version ; test ${PIPESTATUS[0]} -eq 0
+          forge --version
           forge cache ls
-          forge build | sed -r 's/\x1B\[([0-9]{1,3}(;[0-9]{1,2})?)?[mGK]//g' | tee /tmp/foundry_build ; test ${PIPESTATUS[0]} -eq 0
-        id: build
+          forge build
 
       - name: Run Forge tests
-        run: |
-          forge test -vv | sed -r 's/\x1B\[([0-9]{1,3}(;[0-9]{1,2})?)?[mGK]//g' | tee /tmp/foundry_test
-          echo "testStatus=${PIPESTATUS[0]}" >> $GITHUB_ENV
         id: test
+        shell: bash
+        run: forge test -vv --color never | tee "$RUNNER_TEMP/foundry-test.log"
 
-      - name: Create comment body
-        id: get-comment-body
+      - name: Collect Foundry counts
+        id: summary
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         run: |
-          printf "Foundry report\n\n" > /tmp/template.md
-          printf "\`\`\`shell\n$(cat /tmp/foundry_version)\n\`\`\`\n\n" >> /tmp/template.md
-          printf "<details><summary>Build log</summary>\n\n\`\`\`shell\n$(cat /tmp/foundry_build)\n\`\`\`\n</details>\n\n" >> /tmp/template.md
-          printf "<details><summary>Test ${{ env.testStatus == 0 && 'success :rainbow:' || 'error :finnadie::x:'}}</summary>\n\n\`\`\`shell\n$(cat /tmp/foundry_test)\n\`\`\`\n</details>\n\n" >> /tmp/template.md
+          sed -nE 's/^Ran [0-9]+ test suites? in .*: ([0-9]+) tests passed, ([0-9]+) failed, ([0-9]+) skipped \([0-9]+ total tests\)$/\1 \2 \3/p' \
+            "$RUNNER_TEMP/foundry-test.log" | tail -n 1 > "$RUNNER_TEMP/counts.txt"
+          if test -s "$RUNNER_TEMP/counts.txt"; then echo 'available=true' >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.summary.outputs.available == 'true' }}
         with:
-          name: ${{ github.event.pull_request.head.sha || github.sha }}
-          path: /tmp/template.md
-
-      - name: Save PR number
-        if: github.event_name == 'pull_request'
-        env:
-          PR_NUMBER: ${{ github.event.number }}
-        run: |
-          mkdir -p ./pr
-          echo $PR_NUMBER > ./pr/pr_number.txt
-
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        with:
-          name: pr_number
-          path: pr/pr_number.txt
-
-      # we let failing tests pass so we can log them in the comment, still we want the ci to fail
-      - name: Post test
-        if: ${{ env.testStatus != 0 }}
-        run: |
-          echo "tests failed"
-          exit 1
+          name: foundry-counts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/counts.txt
+          if-no-files-found: error
