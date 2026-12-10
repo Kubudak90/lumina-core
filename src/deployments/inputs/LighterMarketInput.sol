@@ -39,9 +39,10 @@ interface ILighterDecimals {
  */
 abstract contract LighterMarketInput is MarketInput {
   uint256 internal constant LIGHTER_DEVNET_CHAIN_ID = 19529;
-  /// @dev Lighter preinstalls (spec 3.1, 4).
+  /// @dev Lighter preinstalls (spec 3.1, 4). USDC is the bridged token (`wUSDC`, 6 decimals) that
+  /// `EvmInteropManager.getAssetConfig(3)` returns on devnet 1.3.0, read 2026-12-10.
   address internal constant LIGHTER_WETH9 = 0x660000000000000000000000000000000000000c;
-  address internal constant LIGHTER_USDC = 0xf2A5728d366c6d0f764Af612cD47F3608E2B4d5B;
+  address internal constant LIGHTER_USDC = 0x10846f5B52bf7962FaBAC54EbBf981A03acdBE1a;
 
   string internal constant LIGHTER_MARKET_ID = 'Lumina Lighter Devnet';
   /// @dev Base currency USD (AaveOracle base currency address(0)), 8 decimals.
