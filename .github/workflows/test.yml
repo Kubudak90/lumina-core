@@ -66,7 +66,7 @@ jobs:
             "$RUNNER_TEMP/foundry-test.log" | tail -n 1 > "$RUNNER_TEMP/counts.txt"
           if test -s "$RUNNER_TEMP/counts.txt"; then echo 'available=true' >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.summary.outputs.available == 'true' }}
         with:
           name: foundry-counts-${{ github.run_attempt }}
