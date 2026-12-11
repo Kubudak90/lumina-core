@@ -231,8 +231,9 @@ abstract contract LighterManifest is Script {
    * @dev forge deploys (and broadcasts) any library a script needs that FOUNDRY_LIBRARIES does not
    * link, before `run()` starts. Those deployments would be unrecorded and would shift the
    * deployer nonce. They show up as a simulated nonce above the chain's: refuse to continue.
+   * Virtual so that tests can run a phase without a node.
    */
-  function _requireNoForgeLibraryDeploys(address deployer) internal {
+  function _requireNoForgeLibraryDeploys(address deployer) internal virtual {
     bytes memory raw = vm.rpc(
       'eth_getTransactionCount',
       string.concat('["', vm.toString(deployer), '","latest"]')
