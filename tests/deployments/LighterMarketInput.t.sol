@@ -185,13 +185,13 @@ contract LighterMarketInputTest is Test, LighterMarketInput {
   }
 
   /// @dev The preinstall addresses are facts about the live chain, not choices: WETH9 is the
-  /// `0x6600…000c` predeploy and USDC is the token Lighter's `EvmInteropManager.getAssetConfig(3)`
-  /// and `READ_CORE` 0x0004 return on devnet 1.3.0 (read 2026-12-10). A wrong address has no code
-  /// there, so `_requireCode` would stop the deployment.
+  /// `0x6600…000c` predeploy and USDC is the token Lighter's `READ_CORE` 0x0004 returns for asset 3
+  /// on devnet 1.4.0 (read 2026-12-28). A wrong address has no code there, so `_requireCode` would
+  /// stop the deployment.
   function test_preinstallAddressesAreTheLiveLighterTokens() public pure {
     LighterReserveParams[] memory p = _lighterReserveParams();
     assertEq(p[0].asset, 0x660000000000000000000000000000000000000c);
-    assertEq(p[1].asset, 0x10846f5B52bf7962FaBAC54EbBf981A03acdBE1a);
+    assertEq(p[1].asset, 0x53364C499376d259a9C4332255CBFaF3ea14d678);
   }
 
   function test_spec31RiskParameters() public pure {
