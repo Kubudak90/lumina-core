@@ -120,7 +120,8 @@ paths = [
   # periphery/contracts/... before the upstream move, contracts/extensions/... in upstream merges
   '''^src/(periphery/contracts|contracts/extensions)/static-a-token/ERC4626StataTokenUpgradeable\.sol$''',
   '''^src/(periphery/contracts|contracts/extensions)/static-a-token/interfaces/IStataTokenV2\.sol$''',
-  '''^tests/core/ATokenRepay\.t\.sol$''',
+  # tests/core/... before the upstream move, tests/protocol/tokenization/... after it
+  '''^tests/(core|protocol/tokenization)/ATokenRepay\.t\.sol$''',
 ]
 regexTarget = "secret"
 regexes = [

@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {AaveV3Payload} from '../../../src/contracts/extensions/v3-config-engine/AaveV3Payload.sol';
 import {IAaveV3ConfigEngine as IEngine} from '../../../src/contracts/extensions/v3-config-engine/IAaveV3ConfigEngine.sol';
+import {LighterMarketInput} from '../../../src/deployments/inputs/LighterMarketInput.sol';
 
 /**
  * @title LighterCapsUpdatePayload
@@ -14,7 +15,7 @@ import {IAaveV3ConfigEngine as IEngine} from '../../../src/contracts/extensions/
  * the Executor; not a proxy; delegatecalls only into `CONFIG_ENGINE` (and from there into the
  * engine's CapsEngine library), both fixed at deployment.
  */
-contract LighterCapsUpdatePayload is AaveV3Payload {
+contract LighterCapsUpdatePayload is AaveV3Payload, LighterMarketInput {
   address public immutable ASSET;
   uint256 public immutable SUPPLY_CAP;
   uint256 public immutable BORROW_CAP;
@@ -37,6 +38,6 @@ contract LighterCapsUpdatePayload is AaveV3Payload {
   }
 
   function getPoolContext() public pure override returns (IEngine.PoolContext memory) {
-    return IEngine.PoolContext({networkName: 'Lighter', networkAbbreviation: 'Lig'});
+    return _lighterPoolContext();
   }
 }

@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {console} from 'forge-std/console.sol';
 import {LighterManifest} from './LighterManifest.sol';
+import {LighterReadCoreShim} from './LighterReadCoreShim.sol';
 import {LighterSeedMath} from './LighterSeedMath.sol';
 import {LighterListingPayload} from './payloads/LighterListingPayload.sol';
 import {LighterMarketInput} from '../../src/deployments/inputs/LighterMarketInput.sol';
@@ -293,6 +294,10 @@ interface IImmutableAdminProxy {
  *                      then revoke the deployer (CORE-02); exact admin and owner checks; manifest.
  *
  * Step 1 (libraries) is `DeployLighterLibraries.s.sol`; FOUNDRY_LIBRARIES must link all eight.
+ * Every phase that reads a price starts in `_begin()`, which installs the READ_CORE replay
+ * (LighterReadCoreShim) for the `oracle.coreSources` markets when the fork has no code at READ_CORE:
+ * local checks decode the node's answer, broadcast transactions run against the real precompile.
+ * clearListingRoles() reads no price and installs nothing.
  * Every phase checks chain state first: a re-run after success sends nothing and leaves
  * `sourceCommits` as recorded; a phase that sends continues only from the recorded commit.
  *
@@ -312,7 +317,7 @@ interface IImmutableAdminProxy {
  *     --rpc-url lighter --broadcast --slow --ffi --sender <deployer> (--unlocked | --account <ks>)
  * handOver() also needs LUMINA_DEPLOY_CHECKPOINT (the deploy checkpoint with the Safe probe).
  */
-contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
+contract DeployLighterDevnet is LighterManifest, LighterMarketInput, LighterReadCoreShim {
   address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
   uint256 internal constant EXECUTOR_DELAY = 1 days;
   uint256 internal constant SAFE_THRESHOLD = 2;
@@ -567,6 +572,8 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
   function _begin() internal {
     _loadManifest();
     _readInputs();
+    // Before any broadcast: forge's EVM has no READ_CORE precompile (cheatcodes only, sends nothing).
+    _installReadCoreReplay(_coreSourceMarketIds());
     _requireNoForgeLibraryDeploys(_in.deployer);
     _requireLibrariesLinked();
     _checkSources();
@@ -945,6 +952,29 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
     if (requireEmptyQueue) require(executor.queuedCount() == 0, 'Executor has queued actions');
   }
 
+  /// @dev `owners` (the Safe's) against `expected` (the manifest's `safe.owners`): the same set, in
+  /// any order. Both directions are checked, so a manifest that repeats an owner cannot hide a
+  /// Safe owner it does not list.
+  function _requireSafeOwners(address[] memory owners, address[] memory expected) internal pure {
+    require(
+      owners.length == SAFE_OWNERS && expected.length == SAFE_OWNERS,
+      'Safe: owner count is not 3'
+    );
+    for (uint256 i = 0; i < expected.length; i++) {
+      bool found;
+      for (uint256 j = 0; j < owners.length; j++) found = found || owners[j] == expected[i];
+      require(found, string.concat('Safe lacks owner ', vm.toString(expected[i])));
+    }
+    for (uint256 i = 0; i < owners.length; i++) {
+      bool listed;
+      for (uint256 j = 0; j < expected.length; j++) listed = listed || expected[j] == owners[i];
+      require(
+        listed,
+        string.concat('Safe has an owner outside safe.owners: ', vm.toString(owners[i]))
+      );
+    }
+  }
+
   /**
    * @dev The Safe behind every role, before anything is handed over (r1#3), pinned to spec 3.4
    * rather than to the manifest's own lists: exactly SAFE_OWNERS owners (each a manifest owner) and
@@ -959,17 +989,10 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
       safe.codehash == SAFE_PROXY_RUNTIME_HASH,
       'Safe: runtime is not the GnosisSafeProxy v1.3.0 proxy'
     );
-    address[] memory owners = ISafeView(safe).getOwners();
-    address[] memory expected = vm.parseJsonAddressArray(_json, '.safe.owners');
-    require(
-      owners.length == SAFE_OWNERS && expected.length == SAFE_OWNERS,
-      'Safe: owner count is not 3'
+    _requireSafeOwners(
+      ISafeView(safe).getOwners(),
+      vm.parseJsonAddressArray(_json, '.safe.owners')
     );
-    for (uint256 i = 0; i < expected.length; i++) {
-      bool found;
-      for (uint256 j = 0; j < owners.length; j++) found = found || owners[j] == expected[i];
-      require(found, string.concat('Safe lacks owner ', vm.toString(expected[i])));
-    }
     require(ISafeView(safe).getThreshold() == SAFE_THRESHOLD, 'Safe: threshold is not 2');
     address singleton = address(uint160(uint256(vm.load(safe, bytes32(0)))));
     require(
@@ -1511,6 +1534,22 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
     require(_in.wethSeed > 0 && _in.usdcSeed > 0, 'manifest: seedAmount must be positive');
   }
 
+  /// @dev The READ_CORE market of every `oracle.coreSources` entry.
+  function _coreSourceMarketIds() internal view returns (uint16[] memory ids) {
+    uint256 n;
+    while (vm.keyExistsJson(_json, _coreSource(n, ''))) n++;
+    ids = new uint16[](n);
+    for (uint256 i = 0; i < n; i++) {
+      uint256 id = _uint(_coreSource(i, '.marketId'));
+      require(id <= type(uint16).max, 'manifest: oracle.coreSources marketId does not fit uint16');
+      ids[i] = uint16(id);
+    }
+  }
+
+  function _coreSource(uint256 i, string memory field) internal pure returns (string memory) {
+    return string.concat('.oracle.coreSources[', vm.toString(i), ']', field);
+  }
+
   function _market(uint256 i, string memory field) internal pure returns (string memory) {
     return string.concat('.markets.core[', vm.toString(i), '].', field);
   }
@@ -1578,7 +1617,8 @@ contract DeployLighterDevnet is LighterManifest, LighterMarketInput {
   }
 
   /// @dev FOUNDRY_LIBRARIES must link the manifest libraries into Pool and PoolConfigurator.
-  function _requireLibrariesLinked() internal view {
+  /// Virtual so that tests can run a phase without the manifest's libraries.
+  function _requireLibrariesLinked() internal view virtual {
     bytes memory pool = type(PoolInstance).creationCode;
     string[7] memory poolLibs = [
       'borrowLogic',

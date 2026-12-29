@@ -180,6 +180,13 @@ contract DeployLighterDevnetHarness is DeployLighterDevnet {
     _readInputs();
   }
 
+  function exposed_requireSafeOwners(
+    address[] memory owners,
+    address[] memory expected
+  ) external pure {
+    _requireSafeOwners(owners, expected);
+  }
+
   function exposed_coreRolesJson() external view returns (string memory) {
     return _coreRolesJson();
   }
@@ -817,5 +824,56 @@ contract DeployLighterDevnetTest is Test, LighterMarketInput {
     harness.setManifestJson(_inputsJson(string.concat('[', wethEntry, ']')));
     vm.expectRevert(bytes('manifest: markets.core must have exactly two entries'));
     harness.exposed_readInputs();
+  }
+
+  // ------------------------------------------------------------------- Safe owner set (_verifySafe)
+
+  function _three(address a, address b, address c) internal pure returns (address[] memory list) {
+    list = new address[](3);
+    list[0] = a;
+    list[1] = b;
+    list[2] = c;
+  }
+
+  /// A manifest that lists one owner twice must not let a Safe with an unlisted third owner through.
+  function test_safeOwners_rejectsSafeOwnerMissingFromManifestWithDuplicateEntry() public {
+    address a = address(0xA11CE);
+    address b = address(0xB0B);
+    address unlisted = address(0xBAD);
+
+    vm.expectRevert(
+      bytes('Safe has an owner outside safe.owners: 0x0000000000000000000000000000000000000Bad')
+    );
+    harness.exposed_requireSafeOwners(_three(a, b, unlisted), _three(a, a, b));
+  }
+
+  function test_safeOwners_acceptsTheSameThreeOwnersInAnotherOrder() public view {
+    address a = address(0xA11CE);
+    address b = address(0xB0B);
+    address c = address(0xCA11);
+
+    harness.exposed_requireSafeOwners(_three(a, b, c), _three(c, a, b));
+  }
+
+  function test_safeOwners_rejectsManifestOwnerMissingFromSafe() public {
+    address a = address(0xA11CE);
+    address b = address(0xB0B);
+    address c = address(0xCA11);
+    address other = address(0xD00D);
+
+    vm.expectRevert(bytes('Safe lacks owner 0x000000000000000000000000000000000000cA11'));
+    harness.exposed_requireSafeOwners(_three(a, b, other), _three(a, b, c));
+  }
+
+  function test_safeOwners_rejectsTwoOwnerSafe() public {
+    address[] memory two = new address[](2);
+    two[0] = address(0xA11CE);
+    two[1] = address(0xB0B);
+
+    vm.expectRevert(bytes('Safe: owner count is not 3'));
+    harness.exposed_requireSafeOwners(
+      two,
+      _three(address(0xA11CE), address(0xB0B), address(0xCA11))
+    );
   }
 }
